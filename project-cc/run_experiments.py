@@ -4,28 +4,42 @@ import subprocess
 import dumbbell
 from pathlib import Path
 
-def e1(data_dir: Path, net: dumbbell.Dumbbell, cc: str, i: int):
-    output_txt = data_dir / f"e1_b1_{cc}_t{i}_ss.txt"
-    output_json = data_dir / f"e1_b1_{cc}_t{i}.json"
-    if output_txt.exists():
-        # erase
-        subprocess.call(["rm", str(output_txt)])
-    if output_json.exists():
-        subprocess.call(["rm", str(output_json)])
+CC_TYPE = Literal["reno"] | Literal["cubic"] | Literal["bbr"]
+CCS: list[CC_TYPE] = ["reno", "cubic", "bbr"]
 
-    net.get("snd0").cmd(
-        f"timeout 65 sh -c 'while :; do date +%s.%N; "
-        f"ss -tin dst 10.0.0.101:5201; sleep 0.01; done' "
-        f"> {str(output_txt)} &"
-    )
-    # wait a little to make sure the logging script starts
-    net.get("snd0").cmd("sleep 1")
-    net.get("snd0").cmd(
-        f"iperf3 -c 10.0.0.101 -C {cc} -t 60 -i 0.5 "
-        f"-J --logfile {str(output_json)}"
-    )
-    # wait for logging script to stop
-    net.get("snd0").cmd("sleep 5")
+
+# experiments 1 and 2 share the same runner
+def e12(
+    data_dir: Path,
+    experiment_name: str,
+    buf: float,
+    net: dumbbell.Dumbbell,
+    ccs: list[CC_TYPE],
+    i: int,
+):
+    for cc in ccs:
+        output_txt = data_dir / f"{experiment_name}_b{buf}_{cc}_t{i}_ss.txt"
+        output_json = data_dir / f"{experiment_name}_b{buf}_{cc}_t{i}.json"
+        if output_txt.exists():
+            # erase
+            subprocess.call(["rm", str(output_txt)])
+        if output_json.exists():
+            subprocess.call(["rm", str(output_json)])
+        # takes ~66 seconds total
+        # first start the logging script
+        net.get("snd0").cmd(
+            f"timeout 65 sh -c 'while :; do date +%s.%N; "
+            f"ss -tin dst 10.0.0.101:5201; sleep 0.01; done' "
+            f"> {output_txt} &"
+        )
+        # wait a little to make sure the logging script starts
+        net.get("snd0").cmd("sleep 1")
+        net.get("snd0").cmd(
+            f"iperf3 -c 10.0.0.101 -C {cc} -t 60 -i 0.5 " f"-J --logfile {output_json}"
+        )
+        # wait for logging script to stop
+        net.get("snd0").cmd("sleep 5")
+
 
 def e4(data_dir: Path, net: dumbbell.Dumbbell, buf: float, i: int):
     bbr_txt = data_dir / f"e4_b{buf:g}_bbr_t{i}_snd0_ss.txt"
@@ -55,15 +69,15 @@ def e4(data_dir: Path, net: dumbbell.Dumbbell, buf: float, i: int):
         f"-t 60 -i 0.5 -J --logfile {str(cubic_json)} &"
     )
     net.get("snd0").cmd(
-        f"iperf3 -c 10.0.0.101 -C bbr "
-        f"-t 60 -i 0.5 -J --logfile {str(bbr_json)}"
+        f"iperf3 -c 10.0.0.101 -C bbr " f"-t 60 -i 0.5 -J --logfile {str(bbr_json)}"
     )
     net.get("snd0").cmd("sleep 5")
+
 
 def main(
     experiment_name: str,  # ie e1, e2, etc
     n: int,  # number of trials to take
-    congestion_control_types: list[Literal["reno"] | Literal["cubic"] | Literal["bbr"]],
+    congestion_control_types: list[CC_TYPE],
     bw: float = dumbbell.DEFAULT_BW,
     delay: str = dumbbell.DEFAULT_DELAY,
     delay1: str = dumbbell.DEFAULT_DELAY1,
@@ -76,28 +90,47 @@ def main(
     print("running experiments for", congestion_control_types)
     data_dir = Path("data") / experiment_name
     subprocess.call(["mkdir", "-p", str(data_dir)])
-    for buf in buffers:
-        net = dumbbell.start_net(
-            bw,
-            delay,
-            delay1,
-            buf,
-            loss,
-        )
-        for i in range(1, n + 1):
-            if experiment_name == "e1":
-                for cc in congestion_control_types:
-                    e1(data_dir, net, cc, i)
-            elif experiment_name == "e4":
-                e4(data_dir, net, buf, i)       
-        dumbbell.stop_net(net)
+
+    for i in range(1, n + 1):
+        if experiment_name == "e1":
+            net = dumbbell.start_net(
+                bw,
+                delay,
+                delay1,
+                1.0,
+                loss,
+            )
+            e12(data_dir, "e1", 1, net, congestion_control_types, i)
+            dumbbell.stop_net(net)
+        elif experiment_name == "e2":
+            for buf in buffers:
+                net = dumbbell.start_net(
+                    bw,
+                    delay,
+                    delay1,
+                    buf,
+                    loss,
+                )
+                e12(data_dir, "e2", buf, net, congestion_control_types, i)
+                dumbbell.stop_net(net)
+        elif experiment_name == "e4":
+            for buf in buffers:
+                net = dumbbell.start_net(
+                    bw,
+                    delay,
+                    delay1,
+                    buf,
+                    loss,
+                )
+                e4(data_dir, net, buf, i)
+                dumbbell.stop_net(net)
 
 
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("n", type=int)
-    parser.add_argument("--experiment-name", type=str, default="e1")
-    parser.add_argument("--cc", type=str, nargs="+", default=["reno", "cubic", "bbr"])
+    parser.add_argument("--experiment-name", type=str)
+    parser.add_argument("--cc", type=str, nargs="+", default=CCS)
     parser.add_argument(
         "--bw",
         type=float,
