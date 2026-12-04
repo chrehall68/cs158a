@@ -197,7 +197,7 @@ def main(
                     loss_val,
                 )
                 e5(data_dir, net, congestion_control_types, loss_val, trial_num)
-            dumbbell.stop_net(net)
+                dumbbell.stop_net(net)
 
 
 if __name__ == "__main__":
