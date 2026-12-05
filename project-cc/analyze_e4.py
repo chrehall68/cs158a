@@ -23,7 +23,7 @@ FILENAME = re.compile(
 )
 
 
-def mean_throughput(path: Path) -> float: # return mean throughput in Mbps, ignoring intervals before 5 seconds
+def mean_throughput(path: Path) -> float: # return mean throughput in Mbps, skipping intervals that start before 5 s (slow start)
     with path.open() as f:
         result = json.load(f)
     # each JSON interval has a summed rate in bits/s; E4 uses steady-state rates.
@@ -55,9 +55,10 @@ def load_trials(directory: Path) -> dict[float, dict[int, dict[str, Path]]]: # p
         if algorithm in trials[buffer][trial]:
             raise ValueError(f"duplicate {algorithm} result for buffer {buffer:g}, trial {trial}")
         trials[buffer][trial][algorithm] = path
-
     if not trials:
         raise FileNotFoundError(f"no Experiment 4 result files found in {directory}")
+    
+    # Expected format checking
     # E4 compares the three buffer sizes 0.1, 1.0, and 4.0 BDP
     expected_buffers = {0.1, 1.0, 4.0}
     if set(trials) != expected_buffers:
@@ -77,7 +78,7 @@ def sample_std(values: list[float]) -> float:# Return sample standard deviation 
     return np.std(values, ddof=1) if len(values) > 1 else 0.0
 
 
-def main(directory: Path, out: Path | None) -> None:
+def main(directory: Path, out: Path | None):
     report = [] # create full report string so can print to console or file
     for buffer, buffer_trials in load_trials(directory).items():
         # five trials of each configuration
@@ -94,8 +95,10 @@ def main(directory: Path, out: Path | None) -> None:
             if total <= 0:
                 raise ValueError(f"buffer {buffer:g}, trial {trial}: total throughput is zero")
             # compute each trial's shares and two-flow Jain index before aggregating trials.
+            # x_i / (x_0 + x_1)
             bbr_share = bbr / total
             cubic_share = cubic / total
+            # J = (Σ x_i)² / (n · Σ x_i²), with n = 2 flows.
             jain = total**2 / (2 * (bbr**2 + cubic**2))
             rows.append((bbr_share, cubic_share, jain))
 
@@ -111,6 +114,7 @@ def main(directory: Path, out: Path | None) -> None:
             f"  CUBIC throughput share: {np.mean(cubic_shares):.3f} ± "
             f"{sample_std(cubic_shares):.3f}"
         )
+        # J = 1 means the flows share equally, and J = 1/n means one flow takes everything.
         report.append(
             f"  Jain's fairness index: {np.mean(jain_indices):.3f} ± "
             f"{sample_std(jain_indices):.3f}"
