@@ -45,6 +45,15 @@ As loss probability increases, throughput for Reno and CUBIC degrade because the
 
 ## Experiment 6
 
+Question: When CUBIC and Reno share a link under identical conditions, does one
+take more than its fair share, and does that depend on how long the network
+path is?
+
+CUBIC is the default in Linux, and Reno-style TCP is still common, so this
+matchup happens all the time in real networks, but none of E1–E5 tests it. We
+run one CUBIC flow against one Reno flow with the same round-trip time and the
+same buffer, and change only the path delay.
+
 ### Hypothesis
 When a packet is lost, CUBIC and Reno both shrink cwnd. They differ in how they
 grow it back:
