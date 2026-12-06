@@ -120,11 +120,11 @@ def main(
     experiment_name: str,  # ie e1, e2, etc
     n: int,  # number of trials to take
     congestion_control_types: list[CC_TYPE],
-    bw: float = dumbbell.DEFAULT_BW,
-    delay: str = dumbbell.DEFAULT_DELAY,
-    delay1: str = dumbbell.DEFAULT_DELAY1,
-    buffers: list[float] = [dumbbell.DEFAULT_BUF],
-    loss: list[float] = [dumbbell.DEFAULT_LOSS],
+    bw: float,
+    delay: str,
+    delay1: str | None,
+    buffers: list[float],
+    loss: list[float],
 ):
     if experiment_name == "e4" and congestion_control_types != ["bbr", "cubic"]:
         raise ValueError("e4 requires --cc bbr cubic (BBR on snd0, CUBIC on snd1)")
@@ -135,6 +135,8 @@ def main(
 
     for trial_num in range(1, n + 1):
         if experiment_name == "e1":
+            assert delay == dumbbell.DEFAULT_DELAY
+            assert delay1 is None
             net = dumbbell.start_net(
                 bw,
                 delay,
@@ -157,7 +159,7 @@ def main(
                 dumbbell.stop_net(net)
         elif experiment_name == "e3":
             assert bw == 50.0
-            assert delay1 is not None
+            assert delay1 is not None and delay1 == "40ms"
             assert delay == dumbbell.DEFAULT_DELAY == "10ms"
             net = dumbbell.start_net(bw, delay, "40ms", 1.0, dumbbell.DEFAULT_LOSS)
             for cc in congestion_control_types:

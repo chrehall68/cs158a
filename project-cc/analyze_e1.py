@@ -1,9 +1,11 @@
 """
-Plot cwnd(t) for E1, averaged over trials.
+Plot cwnd(t) for E1, averaged over trials, plus BBR's gain cycling.
 
 Usage:
     python analyze_e1.py data/e1                 # every config found in the dir
     python analyze_e1.py data/e1 --out e1.png    # save instead of show
+
+With --out e1.png, the BBR gain cycling plot is saved to e1_bbr_gain.png.
 
 Files are expected to be named <experiment>_<setting>_<algorithm>_t<trial>_ss.txt
 (e.g. e1_b1_reno_t3_ss.txt).
@@ -29,12 +31,31 @@ def is_float(s: str) -> bool:
 
 
 def parse_socket_info(info_line: str) -> dict:
+    def inner(tokens: list[str], f):
+        for token in tokens:
+            # split on the first ":" only, since bbr:(bw:..,mrtt:..) nests more
+            kv = token.split(":", 1)
+            if len(kv) == 2:
+                f(kv[0], kv[1])
+
     parts = info_line.strip().split()
     out = {"type": parts[0]}
-    for token in parts[1:]:
-        kv = token.split(":")
-        if len(kv) == 2:
-            out[kv[0]] = kv[1]
+
+    def bbr_fn(k, v):
+        out[f"bbr_{k}"] = v
+
+    def outer_fn(k, v):
+        if k == "bbr":
+            # need special case for bbr
+            bbr_parts = v.strip("()").split(",")
+            inner(bbr_parts, bbr_fn)
+        else:
+            out[k] = v
+
+    inner(parts[1:], outer_fn)
+    # unlike the other fields, ss prints "pacing_rate <value>bps" with a space
+    if "pacing_rate" in parts:
+        out["pacing_rate"] = parts[parts.index("pacing_rate") + 1]
     return out
 
 
@@ -132,7 +153,44 @@ def plot_config(ax, config: str, files: list[Path], dt: float, steady_start: flo
     )
 
 
-def main(dir: Path, out: Path | None, dt: float, steady_start: float):
+def plot_bbr_gain(filename: Path, start: float, window: float):
+    """
+    Zoomed view of one BBR trial's pacing_gain and pacing rate. The ProbeBW
+    cycle lasts only 8 RTTs, so it isn't visible over the full run (and
+    averaging trials would blur it, as their cycles aren't in phase).
+    """
+    samples = extract_info(filename)
+    t0 = samples[0]["timestamp"]  # same time origin as the cwnd plots
+    samples = [
+        s
+        for s in samples
+        if start <= s["timestamp"] - t0 <= start + window and "bbr_pacing_gain" in s
+    ]
+    if not samples:
+        raise ValueError(f"{filename}: no BBR samples in the requested window")
+    t = [s["timestamp"] - t0 for s in samples]
+    gain = [float(s["bbr_pacing_gain"]) for s in samples]
+    rate = [float(s["pacing_rate"].removesuffix("bps")) / 1e6 for s in samples]
+
+    fig, (gain_ax, rate_ax) = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+    gain_ax.step(t, gain, where="post")
+    gain_ax.set_title(f"BBR ProbeBW gain cycling ({filename.name})")
+    gain_ax.set_ylabel("pacing_gain (unitless)")
+    rate_ax.step(t, rate, where="post")
+    rate_ax.set_ylabel("Pacing rate (Mbps)")
+    rate_ax.set_xlabel("Time since data connection opened (s)")
+    fig.tight_layout()
+    return fig
+
+
+def main(
+    dir: Path,
+    out: Path | None,
+    dt: float,
+    steady_start: float,
+    gain_start: float,
+    gain_window: float,
+):
     groups = find_trials(dir)
     if not groups:
         raise SystemExit("no *_ss.txt files found")
@@ -142,9 +200,20 @@ def main(dir: Path, out: Path | None, dt: float, steady_start: float):
     for ax, (config, files) in zip(axes[:, 0], groups.items()):
         plot_config(ax, config, files, dt, steady_start)
     fig.tight_layout()
+
+    # gain cycling is illustrated using the first BBR trial
+    bbr_files = [f for c, files in groups.items() if c.endswith("_bbr") for f in files]
+    gain_fig = (
+        plot_bbr_gain(bbr_files[0], gain_start, gain_window) if bbr_files else None
+    )
+
     if out:
         fig.savefig(out, dpi=150)
         print(f"saved {out}")
+        if gain_fig:
+            gain_out = out.with_name(f"{out.stem}_bbr_gain{out.suffix}")
+            gain_fig.savefig(gain_out, dpi=150)
+            print(f"saved {gain_out}")
     else:
         plt.show()
 
@@ -171,5 +240,24 @@ if __name__ == "__main__":
         default=5.0,
         help="ignore samples before this time (s) for the steady-state summary",
     )
+    parser.add_argument(
+        "--gain-start",
+        type=float,
+        default=18.0,
+        help="start time (s) of the BBR gain cycling plot",
+    )
+    parser.add_argument(
+        "--gain-window",
+        type=float,
+        default=2.0,
+        help="duration (s) of the BBR gain cycling plot",
+    )
     args = parser.parse_args()
-    main(args.dir, args.out, args.dt, args.steady_start)
+    main(
+        args.dir,
+        args.out,
+        args.dt,
+        args.steady_start,
+        args.gain_start,
+        args.gain_window,
+    )
