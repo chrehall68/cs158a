@@ -137,6 +137,9 @@ Going back to the table at the top of this section:
   - 20 B of IP header
   - 14 B of Ethernet header
   - total = 1514 B.
+  - this is different from MTU since the MTU is maximum IP packet that can be passed
+    the link layer without being broken up, and the ethernet header is added at the link layer
+    (meaning doesn't count towards that total)
 - This matches what our data shows too since 1448 / 1514 = 95.6% of the
   50 Mbps, or 47.8 Mbps (basically what we observed from Reno and Cubic,
   which never leave the link idle because the buffer is deep enough).
@@ -194,9 +197,98 @@ rate)
 
 ## Experiment 2
 
-```sh
-sudo python3 run_experiments.py 5 --experiment-name e2 --buf 0.1 1 4
-```
+To run experiment: `sudo python3 run_experiments.py 5 --experiment-name e2 --buf 0.1 1 4`
+
+To regenerate plots: `python analyze_e2.py data/e2 --out e2.png`
+
+The setup is the same as E1 (C = 50 Mbps, RTT_min = 20 ms), but with
+B = 0.1, 1 and 4 BDP (8, 83 and 333 packets). Utilization U is the
+mean per-interval iperf3 throughput after 5 s, divided by 50 Mbps.
+Queueing delay is the `rtt` from the `ss` samples (after 5 s) minus
+20 ms, and we report its mean and its 99th percentile (p99), which we use
+as the "peak" (to avoid results skewed by a max). The predicted peak
+is B / C = buf \* RTT_min. As in E1, U can't meaningfully exceed 1448 / 1514 = 0.956
+because of header overhead (iperf3's sender-side count reads about 0.1% high,
+hence the 0.957s).
+
+| Buffer (predicted peak B/C) | Algorithm | Utilization U | Mean queueing delay (ms) | p99 queueing delay (ms) | Retransmissions |
+| --------------------------- | --------- | ------------- | ------------------------ | ----------------------- | --------------- |
+| 0.1 BDP (2 ms)              | Reno      | 0.758 ± 0.006 | 0.5 ± 0.0                | 2.1 ± 0.0               | 116 ± 7         |
+| 0.1 BDP (2 ms)              | CUBIC     | 0.847 ± 0.005 | 0.5 ± 0.0                | 2.0 ± 0.0               | 83 ± 12         |
+| 0.1 BDP (2 ms)              | BBR       | 0.929 ± 0.001 | 0.6 ± 0.0                | 2.1 ± 0.0               | 9103 ± 27       |
+| 1 BDP (20 ms)               | Reno      | 0.957 ± 0.001 | 11.0 ± 0.0               | 20.4 ± 0.0              | 214 ± 1         |
+| 1 BDP (20 ms)               | CUBIC     | 0.956 ± 0.000 | 15.6 ± 0.0               | 20.0 ± 0.1              | 26 ± 0          |
+| 1 BDP (20 ms)               | BBR       | 0.936 ± 0.000 | 2.8 ± 0.0                | 7.6 ± 0.3               | 216 ± 1         |
+| 4 BDP (80 ms)               | Reno      | 0.957 ± 0.004 | 58.1 ± 0.0               | 80.2 ± 0.0              | 426 ± 4         |
+| 4 BDP (80 ms)               | CUBIC     | 0.957 ± 0.000 | 66.2 ± 0.0               | 80.9 ± 0.1              | 37 ± 1          |
+| 4 BDP (80 ms)               | BBR       | 0.938 ± 0.002 | 2.9 ± 0.1                | 7.6 ± 0.2               | 0 ± 0           |
+
+![Experiment 2 summary](e2.png)
+
+As expected, Reno and CUBIC consistently utilize the buffer. Specifically,
+we see that their p99 queueing delay is about B/C at all levels (slightly above,
+by up to about 1 ms, partly because 333 packets of 1514 B take 80.7 ms to drain,
+not 80). We also see, as expected, that CUBIC's mean is >= than Reno's mean,
+which makes sense given that CUBIC only cuts to 70% instead of 50% and, as we
+discussed in E1, grows cwnd faster than Reno after a drop.
+
+As for how their performance changes, we see that
+Reno and CUBIC's performance degrade in the B= 0.1 BDP scenario.
+This matches our intuition that Reno and CUBIC rely on having buffers to smooth
+out their sending rate and allow for constant utilization (since with shallow
+buffers, one would expect that cutting cwnd drops it below the BDP, leaving
+the link idle for a period of time).
+Then, we also see that Reno and CUBIC's performance stays about the same from
+B=1 BDP to B=4 BDP scenario, which makes sense since in the B=1 BDP scenario,
+the buffer (almost) always had packets in it (Reno's only just empties after
+a drop), allowing the high utilization, and thus there were no points when
+the link was idle, meaning that adding more packets
+to the buffer should simply increase queueing time but not utilization.
+
+Lastly, for BBR, its delay and utilization remained pretty similar across
+buffer sizes, which makes sense given that BBR tries to not utilize buffers.
+The one big difference is at 0.1 BDP, where BBR retransmitted 9103 packets
+(vs. 0 at 4 BDP). We think this is because BBR doesn't back off on loss, so
+its bursts (like the 1.25x probing phase) overflow the 8-packet buffer and
+get dropped, but it keeps its rate, which is why its utilization stays high.
+
+Putting this together (see the right-most plot), Reno and CUBIC trade delay for
+utilization (low delay but poor utilization with a tiny buffer, full utilization
+but lots of delay with a big one), while BBR gets low delay and high
+utilization at every buffer size.
+
+### RTT over time
+
+We decided to look a little bit closer into this, and so we also plotted
+RTT vs time:
+
+![Experiment 2 RTT over time](e2_rtt.png)
+
+What we saw made sense too:
+
+- Reno's RTT basically matches what we'd expect from its cwnd, following
+  an AIMD sawtooth at 1 and 4 BDP. This makes sense since the more packets in
+  flight, the longer the queueing delay.
+- Similarly, CUBIC's RTT also matches what we'd expect from its cwnd, and
+  at 4 BDP we even get to see it going into the bandwidth probing stage.
+- BBR's RTT remains pretty constant, as expected
+
+Something that did surprise us was the RTT of Reno and CUBIC at 0.1.
+This looked very messy and without a clear pattern. To see why, we zoomed
+in on cwnd and RTT together for 6 seconds of one trial (`e2_shallow.png`):
+
+![Experiment 2 shallow buffer, zoomed](e2_shallow.png)
+
+When we did this, we noticed that the cwnd(t) plots looked very clean.
+Reno demonstrated a standard AIMD sawtooth, and so did CUBIC (making us
+think that this is another situation of the Reno-friendly region that Linux's
+CUBIC implements; with such a narrow cwnd range, each cycle is short, so the
+cubic curve stays below the Reno-like estimate).
+
+Thus, this made us realize that the reason our RTT looks like this is because
+most of the time, our RTT is just reflecting noise in transmission time,
+while the periodic spikes are caused by the 8-packet buffer filling up (and then
+overflowing, leading to the corresponding adjustment and drop in cwnd and RTT).
 
 ## Experiment 3
 
