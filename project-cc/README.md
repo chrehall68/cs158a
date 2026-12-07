@@ -195,7 +195,7 @@ errors (since each of these pulses is defined by the BBR algorithm
 in terms of the estimated RTT, which is pretty close to the sampling
 rate)
 
-## Experiment 2
+## Experiment 2 - Eliot
 
 To run experiment: `sudo python3 run_experiments.py 5 --experiment-name e2 --buf 0.1 1 4`
 
@@ -290,11 +290,94 @@ most of the time, our RTT is just reflecting noise in transmission time,
 while the periodic spikes are caused by the 8-packet buffer filling up (and then
 overflowing, leading to the corresponding adjustment and drop in cwnd and RTT).
 
-## Experiment 3
+## Experiment 3 - Eliot
 
-```sh
-sudo python3 dumbbell.py --bw 50 --delay 10ms --delay1 40ms --buf 1
-```
+To run experiment: `sudo python3 run_experiments.py 5 --experiment-name e3 --delay1 40ms`
+
+To regenerate output: `python analyze_e3.py data/e3 --out e3.png`
+
+Here, both flows use the same algorithm, but snd0 has an RTT_min of 20 ms and
+snd1 has an RTT_min of 80 ms (`--delay 10ms --delay1 40ms`), with B = 1 BDP.
+Both flows share the bottleneck queue, so it adds the same queueing delay
+to both (about 11 ms for Reno, 14 ms for CUBIC and 19 ms for BBR), which is
+why the measured RTT ratio (about 2.5-3) is smaller than the configured 4.
+For the numbers, we use the measured RTTs (the mean `rtt` in each sender's `ss` samples after 5 s)
+rather than the configured ones.
+
+| Algorithm | x_0 (Mbps) | x_1 (Mbps) | x_0 / x_1   | RTT_1 / RTT_0 | (RTT_1 / RTT_0)² | Jain's index  |
+| --------- | ---------- | ---------- | ----------- | ------------- | ---------------- | ------------- |
+| Reno      | 35.5 ± 1.9 | 12.2 ± 1.9 | 2.98 ± 0.66 | 2.95 ± 0.01   | 8.71 ± 0.09      | 0.807 ± 0.050 |
+| CUBIC     | 26.4 ± 0.7 | 21.7 ± 0.7 | 1.22 ± 0.08 | 2.74 ± 0.01   | 7.49 ± 0.03      | 0.990 ± 0.007 |
+| BBR       | 23.7 ± 0.8 | 23.3 ± 0.8 | 1.02 ± 0.07 | 2.54 ± 0.01   | 6.46 ± 0.04      | 0.999 ± 0.001 |
+
+![Experiment 3 Plot](e3.png)
+
+Reno's throughput ratio (2.98) is almost exactly the RTT ratio (2.95), so
+x \* RTT is about the same for both flows, as we'd expect from the simple 1 / RTT
+model.
+
+### Math / Mathis detour
+
+Interestingly enough, it wasn't close to (RTT_1 / RTT_0)\*\*2 (which
+would be 8.7). However, to do our due diligence, we did look into where
+that number might've come from. From E5, we saw that the Mathis equation
+should model Reno's expected throughput, and the equation is just
+`throughput = MSS/RTT * sqrt(3 / 2p) = MSS/RTT * sqrt(3/2)/sqrt(p) `
+where `p` = probability of a packet loss.
+
+So, doing our due diligence, we thought about this equation. Intuitively,
+one would expect that the slower sender has a higher probability of losing a
+packet (if both senders lose at the same events, the slower sender sends fewer
+packets between them, so each of its packets is more likely to be a lost one).
+Thus, one would expect that `p_drop_snd_1 > p_drop_snd_0`.
+
+Then, from the equation, we could model this intuition by saying `p ∝ 1/throughput`
+(meaning as throughput decreases, we should expect our probability of losing a packet to
+increase, since the same number of losses is spread over fewer packets). When we try
+plugging this into the Mathis equation, we get that
+
+- `throughput0 = MSS/RTT_0 * sqrt(3/2) / sqrt(1/throughput0)`
+- `throughput0**2 = (MSS*sqrt(3/2))**2 /RTT_0**2 * throughput0`
+- `throughput0 = (MSS*sqrt(3/2))**2 / RTT_0**2`
+- Similarly, using the same algebra, we get `throughput1 = (MSS*sqrt(3/2))**2 / RTT_1**2`.
+
+Using these equations, we get that we'd expect `throughput0/throughput1 = RTT_1**2 / RTT_0**2`,
+which the assignment did say we might see.
+
+After finding this, we then had to figure out why we didn't see that. As for that answer,
+we tried manipulating the equation in a different way. Specifically, if we assume that
+probability p is the same for the two senders, then we get
+`sqrt(p) = MSS/RTT_1 * sqrt(3/2) / throughput1 = MSS/RTT_0 * sqrt(3/2) / throughput0`,
+thus `1/RTT_1 / throughput1 = 1 / RTT_0 / throughput0`, thus
+`throughput0/throughput1 = RTT_1/RTT_0`, which is what we observed.
+
+With the math down, all that was missing was the intuition for why this was the case.
+After thinking for a bit, we thought that if the two senders were fully "synchronized"
+(as in reaching their peaks at the same time). If they were, then we'd expect the
+squared scenario. However, if they weren't, then we'd expect that the two senders
+would interfere with each other randomly, leading to the same drop probability.
+
+To verify that we were actually in this second case, we counted loss events from
+the drops in cwnd. For Reno, snd0 averaged 29 ± 1 loss events while snd1 only averaged 10 ± 1,
+and every snd1 loss event had an snd0 loss event within 0.5s, so the senders were
+partly synchronized. But snd0 also lost much more often on its own, and in the end
+the per-packet loss probabilities came out about equal (p_0 / p_1 = 1.06 ± 0.35).
+That basically means we were in the same-p case, which matches the
+ratio we observed.
+
+### Back from the detour - Jain's Indexes
+
+Reno's Jain's index never improves over time (it stays
+around 0.8), since this uneven split is where it settles, and the large
+spread between trials (the ± 0.66 on the ratio) is why its band is so wide.
+
+CUBIC is much less RTT-dependent (1.22 vs the RTT ratio of 2.74), as
+expected, which we think is because its cwnd growth depends on the time since
+the last loss and not on the RTT. It does take a while to get there though:
+Jain's index starts around 0.85 and only reaches about 0.99 after about 20 s.
+
+BBR is even more fair with a throughput ratio of 1.02 and Jain's index about 1 from the start
+despite the RTT difference.
 
 ## Experiment 4
 
