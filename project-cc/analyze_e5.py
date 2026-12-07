@@ -8,7 +8,6 @@ Usage:
 Files are expected to be named e5_l<loss>_<algorithm>_t<trial>.json with a matching _ss.txt sampler file.
 """
 
-import json
 import re
 from argparse import ArgumentParser
 from collections import defaultdict
@@ -17,7 +16,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from analyze_e1 import extract_info
+from analyze import extract_info, mean_throughput
 
 FILENAME = re.compile(
     r"^e5_l(?P<loss>\d+(?:\.\d+)?)_"
@@ -25,20 +24,6 @@ FILENAME = re.compile(
 )
 LOSSES = {0.01, 0.1, 0.5, 1.0, 2.0}
 ALGORITHMS = {"reno", "cubic", "bbr"}
-
-
-def mean_throughput(path: Path) -> float: # return mean throughput in Mbps, skipping intervals that start before 5 s (slow start)
-    with path.open() as f:
-        result = json.load(f)
-    # each JSON interval has a summed rate in bits/s; E5 uses steady-state rates.
-    rates = [
-        interval["sum"]["bits_per_second"] / 1e6
-        for interval in result["intervals"]
-        if interval["sum"]["start"] >= 5.0
-    ]
-    if not rates:
-        raise ValueError(f"{path}: no intervals start at or after 5 seconds")
-    return np.mean(rates)
 
 
 def mean_rtt(ss_path: Path) -> float: # return mean rtt in ms

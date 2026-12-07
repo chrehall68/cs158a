@@ -14,128 +14,34 @@ Files are expected to be named <experiment>_<setting>_<algorithm>_t<trial>_ss.tx
 (e.g. e1_b1_reno_t3_ss.txt).
 """
 
-import re
 from argparse import ArgumentParser
-from collections import defaultdict
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-SS_NAME = re.compile(r"^(?P<config>.+)_t(?P<trial>\d+)_ss\.txt$")
-
-
-def is_float(s: str) -> bool:
-    try:
-        float(s)
-        return True
-    except ValueError:
-        return False
-
-
-def parse_socket_info(info_line: str) -> dict:
-    def inner(tokens: list[str], f):
-        for token in tokens:
-            # split on the first ":" only, since bbr:(bw:..,mrtt:..) nests more
-            kv = token.split(":", 1)
-            if len(kv) == 2:
-                f(kv[0], kv[1])
-
-    parts = info_line.strip().split()
-    out = {"type": parts[0]}
-
-    def bbr_fn(k, v):
-        out[f"bbr_{k}"] = v
-
-    def outer_fn(k, v):
-        if k == "bbr":
-            # need special case for bbr
-            bbr_parts = v.strip("()").split(",")
-            inner(bbr_parts, bbr_fn)
-        else:
-            out[k] = v
-
-    inner(parts[1:], outer_fn)
-    # unlike the other fields, ss prints "pacing_rate <value>bps" with a space
-    if "pacing_rate" in parts:
-        out["pacing_rate"] = parts[parts.index("pacing_rate") + 1]
-    return out
-
-
-def extract_info(filename: Path) -> list[dict]:
-    # returns one dict per sample that has the iperf3 data connection open.
-    with open(filename, "r") as f:
-        lines = f.readlines()
-    print("reading", filename)
-
-    samples = []
-    i = 0
-    while i < len(lines):
-        # each sample is a timestamp line, the ss header, then an
-        # (state line, detail line) pair per socket.
-        timestamp = float(lines[i])
-        i += 1
-        if i >= len(lines):
-            break  # `timeout` killed the sampler between `date` and `ss`
-        assert lines[i].startswith("State"), f"{filename}:{i + 1}: expected ss header"
-        i += 1
-        body = []
-        while i < len(lines) and not is_float(lines[i]):
-            body.append(lines[i])
-            i += 1
-        # take all details
-        sockets = [parse_socket_info(body[j]) for j in range(1, len(body), 2)]
-        if len(sockets) < 2:
-            continue
-        # then take just the data connection
-        data_sock = max(sockets, key=lambda s: int(s.get("bytes_acked", 0)))
-        data_sock["timestamp"] = timestamp
-        samples.append(data_sock)
-    return samples
-
-
-def load_trial(filename: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """returns (time since first sample in s, cwnd, unacked), the latter two in packets"""
-    samples = extract_info(filename)
-    if not samples:
-        raise ValueError(f"{filename}: no samples with a data connection")
-    times = np.array([s["timestamp"] for s in samples])
-    cwnd = np.array([int(s["cwnd"]) for s in samples])
-    # ss omits "unacked" when nothing is outstanding
-    unacked = np.array([int(s.get("unacked", 0)) for s in samples])
-    return times - times[0], cwnd, unacked
-
-
-def closest_point(t: np.ndarray, y: np.ndarray, grid: np.ndarray) -> np.ndarray:
-    idx = np.searchsorted(t, grid, side="right") - 1
-    return y[np.clip(idx, 0, len(y) - 1)]
-
-
-def find_trials(dir: Path) -> dict[str, list[Path]]:
-    assert dir.is_dir(), f"{dir} is not a directory"
-    files = sorted(dir.glob("*_ss.txt"))
-    groups = defaultdict(list)
-    for f in files:
-        m = SS_NAME.match(f.name)
-        if m is None:
-            print(f"skipping {f} (name doesn't match <config>_t<N>_ss.txt)")
-            continue
-        groups[m["config"]].append(f)
-    return dict(sorted(groups.items()))
+from analyze import (
+    closest_point,
+    extract_info,
+    find_trials,
+    load_trial,
+    pick_trial,
+    sample_std,
+)
 
 
 def plot_config(ax, config: str, files: list[Path], dt: float, steady_start: float):
     trials = [load_trial(f) for f in files]
     # to allow us to report means/stds, we trim trials to min length and then
     # sample at discrete time points (since not all trials are sampled at the same by ss)
-    t_end = min(t[-1] for t, _, _ in trials)
+    t_end = min(tr.t[-1] for tr in trials)
     grid = np.arange(0, t_end, dt)
-    stacked = np.stack([closest_point(t, c, grid) for t, c, _ in trials])
+    stacked = np.stack([closest_point(tr.t, tr.cwnd, grid) for tr in trials])
     mean = stacked.mean(axis=0)
     std = stacked.std(axis=0, ddof=1) if len(trials) > 1 else np.zeros_like(mean)
 
-    for t, c, _ in trials:
-        ax.plot(t, c, lw=0.6, alpha=0.3, color="gray")
+    for tr in trials:
+        ax.plot(tr.t, tr.cwnd, lw=0.6, alpha=0.3, color="gray")
     ax.plot(grid, mean, lw=1.5, color="C0", label=f"mean of {len(trials)} trials")
     ax.fill_between(
         grid, mean - std, mean + std, color="C0", alpha=0.25, label="±1 std"
@@ -146,13 +52,15 @@ def plot_config(ax, config: str, files: list[Path], dt: float, steady_start: flo
     ax.legend(loc="upper right")
 
     # Per-trial scalar summary, reported as mean ± std over trials
-    per_trial_mean = [c[t >= steady_start].mean() for t, c, _ in trials]
-    per_trial_max = [c.max() for _, c, _ in trials]
+    per_trial_mean = [tr.cwnd[tr.t >= steady_start].mean() for tr in trials]
+    per_trial_max = [tr.cwnd.max() for tr in trials]
     # unacked packets approximate the data in flight, which for BBR is much
     # lower than cwnd (cwnd is only an upper limit there)
-    per_trial_unacked = [u[t >= steady_start].mean() for t, _, u in trials]
-    per_trial_unacked_median = [np.median(u[t >= steady_start]) for t, _, u in trials]
-    sd = lambda xs: np.std(xs, ddof=1) if len(xs) > 1 else 0.0
+    per_trial_unacked = [tr.unacked[tr.t >= steady_start].mean() for tr in trials]
+    per_trial_unacked_median = [
+        np.median(tr.unacked[tr.t >= steady_start]) for tr in trials
+    ]
+    sd = sample_std
     print(f"{config}: {len(trials)} trials ({', '.join(f.name for f in files)})")
     print(
         f"  steady-state cwnd (t >= {steady_start:g}s): "
@@ -169,13 +77,6 @@ def plot_config(ax, config: str, files: list[Path], dt: float, steady_start: flo
     )
 
 
-def pick_trial(files: list[Path], trial: int) -> Path:
-    for f in files:
-        if int(SS_NAME.match(f.name)["trial"]) == trial:
-            return f
-    raise ValueError(f"no trial {trial} among {', '.join(f.name for f in files)}")
-
-
 def plot_single_trial(groups: dict[str, list[Path]], trial: int):
     """
     cwnd(t) of one trial per config. Unlike the averaged plot, this keeps the
@@ -185,8 +86,8 @@ def plot_single_trial(groups: dict[str, list[Path]], trial: int):
         len(groups), 1, figsize=(10, 4 * len(groups)), squeeze=False
     )
     for ax, (config, files) in zip(axes[:, 0], groups.items()):
-        t, cwnd, _ = load_trial(pick_trial(files, trial))
-        ax.plot(t, cwnd, lw=0.8)
+        tr = load_trial(pick_trial(files, trial))
+        ax.plot(tr.t, tr.cwnd, lw=0.8)
         ax.set_title(f"{config}, trial {trial}")
         ax.set_xlabel("Time since data connection opened (s)")
         ax.set_ylabel("cwnd (packets)")
