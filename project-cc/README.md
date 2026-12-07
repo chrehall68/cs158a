@@ -297,7 +297,7 @@ To run experiment: `sudo python3 run_experiments.py 5 --experiment-name e3 --del
 To regenerate output: `python analyze_e3.py data/e3 --out e3.png`
 
 Here, both flows use the same algorithm, but snd0 has an RTT_min of 20 ms and
-snd1 has an RTT_min of 80 ms (`--delay 10ms --delay1 40ms`), with B = 1 BDP.
+snd1 has an RTT_min of 80 ms (`--delay 10ms --delay1 40ms`), with B = 1 BDP of snd0's path = 83 packets.
 Both flows share the bottleneck queue, so it adds the same queueing delay
 to both (about 11 ms for Reno, 14 ms for CUBIC and 19 ms for BBR), which is
 why the measured RTT ratio (about 2.5-3) is smaller than the configured 4.
