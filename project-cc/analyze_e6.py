@@ -23,8 +23,13 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from analyze_e1 import extract_info, load_trial
-from analyze_e4 import mean_throughput, sample_std
+from analyze import (
+    extract_info,
+    jain_index,
+    load_trial,
+    mean_throughput,
+    sample_std,
+)
 
 FILENAME = re.compile(
     r"^e6_d(?P<delay>\d+(?:\.\d+)?)_(?P<algorithm>cubic|reno)_"
@@ -87,7 +92,7 @@ def summarize(trials: dict[int, dict[str, Path]]) -> dict[str, list[float]]:
         out["cubic_mbps"].append(cubic)
         out["reno_mbps"].append(reno)
         out["cubic_share"].append(cubic / total)  # x_i / (x_0 + x_1)
-        out["jain"].append(total**2 / (2 * (cubic**2 + reno**2)))  # n = 2 flows
+        out["jain"].append(jain_index([cubic, reno]))  # n = 2 flows
         out["cubic_rtt"].append(mean_rtt(ss_file(files["cubic"])))
         out["reno_rtt"].append(mean_rtt(ss_file(files["reno"])))
     return out
@@ -146,8 +151,8 @@ def plot_cwnd(trials: dict[float, dict[int, dict[str, Path]]], bw: float, out: P
     for ax, (delay, delay_trials) in zip(axes[:, 0], trials.items()):
         first = min(delay_trials)
         for algorithm, color in (("cubic", "C0"), ("reno", "C1")):
-            t, cwnd = load_trial(ss_file(delay_trials[first][algorithm]))
-            ax.plot(t, cwnd, lw=0.8, color=color, label=algorithm)
+            trial = load_trial(ss_file(delay_trials[first][algorithm]))
+            ax.plot(trial.t, trial.cwnd, lw=0.8, color=color, label=algorithm)
         ax.set_title(
             f"delay {delay:g} ms (RTT_min {2 * delay:g} ms, "
             f"BDP {bdp_packets(delay, bw):.0f} pkts), trial {first}"

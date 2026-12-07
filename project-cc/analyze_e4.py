@@ -9,7 +9,6 @@ Files are expected to be named <experiment>_<setting>_<algorithm>_t<trial>_snd<s
 (e.g. e4_b1_bbr_t3_snd0.json).
 """
 
-import json
 import re
 from argparse import ArgumentParser
 from collections import defaultdict
@@ -17,24 +16,12 @@ from pathlib import Path
 
 import numpy as np
 
+from analyze import jain_index, mean_throughput, sample_std
+
 FILENAME = re.compile(
     r"^e4_b(?P<buffer>\d+(?:\.\d+)?)_(?P<algorithm>bbr|cubic)_"
     r"t(?P<trial>\d+)_snd(?P<sender>[01])\.json$"
 )
-
-
-def mean_throughput(path: Path) -> float: # return mean throughput in Mbps, skipping intervals that start before 5 s (slow start)
-    with path.open() as f:
-        result = json.load(f)
-    # each JSON interval has a summed rate in bits/s; E4 uses steady-state rates.
-    rates = [
-        interval["sum"]["bits_per_second"] / 1e6
-        for interval in result["intervals"]
-        if interval["sum"]["start"] >= 5.0
-    ]
-    if not rates:
-        raise ValueError(f"{path}: no intervals start at or after 5 seconds")
-    return np.mean(rates)
 
 
 def load_trials(directory: Path) -> dict[float, dict[int, dict[str, Path]]]: # pair BBR and CUBIC result files by buffer size and trial
@@ -74,10 +61,6 @@ def load_trials(directory: Path) -> dict[float, dict[int, dict[str, Path]]]: # p
     return dict(sorted(trials.items()))
 
 
-def sample_std(values: list[float]) -> float:# Return sample standard deviation across trials
-    return np.std(values, ddof=1) if len(values) > 1 else 0.0
-
-
 def main(directory: Path, out: Path | None):
     report = [] # create full report string so can print to console or file
     for buffer, buffer_trials in load_trials(directory).items():
@@ -99,7 +82,7 @@ def main(directory: Path, out: Path | None):
             bbr_share = bbr / total
             cubic_share = cubic / total
             # J = (Σ x_i)² / (n · Σ x_i²), with n = 2 flows.
-            jain = total**2 / (2 * (bbr**2 + cubic**2))
+            jain = jain_index([bbr, cubic])
             rows.append((bbr_share, cubic_share, jain))
 
         bbr_shares = [row[0] for row in rows]

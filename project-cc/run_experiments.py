@@ -122,7 +122,7 @@ def main(
     congestion_control_types: list[CC_TYPE],
     bw: float = dumbbell.DEFAULT_BW,
     delays: list[str] = [dumbbell.DEFAULT_DELAY],
-    delay1: str = dumbbell.DEFAULT_DELAY1,
+    delay1: str | None = dumbbell.DEFAULT_DELAY1,
     buffers: list[float] = [dumbbell.DEFAULT_BUF],
     loss: list[float] = [dumbbell.DEFAULT_LOSS],
 ):
@@ -139,6 +139,8 @@ def main(
 
     for trial_num in range(1, n + 1):
         if experiment_name == "e1":
+            assert delay == dumbbell.DEFAULT_DELAY
+            assert delay1 is None
             net = dumbbell.start_net(
                 bw,
                 delay,
@@ -161,7 +163,7 @@ def main(
                 dumbbell.stop_net(net)
         elif experiment_name == "e3":
             assert bw == 50.0
-            assert delay1 is not None
+            assert delay1 is not None and delay1 == "40ms"
             assert delay == dumbbell.DEFAULT_DELAY == "10ms"
             net = dumbbell.start_net(bw, delay, "40ms", 1.0, dumbbell.DEFAULT_LOSS)
             for cc in congestion_control_types:
