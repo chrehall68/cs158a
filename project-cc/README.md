@@ -67,7 +67,7 @@ additive factors, specifically adding `bbr_ack_aggregation_cwnd` (space
 for extra bursty acks it seems), `3 * tso_segs_goal`, and rounding up to an even number.
 Unfortunately, due to time constraints, we didn't get to test out how much each of
 these factors contributes.
-.
+
 To make sure our analysis was correct, we also looked at the average
 number of unacked packets (as a proxy for packets in flight), once the
 first 5 s had passed:
