@@ -120,14 +120,18 @@ def main(
     experiment_name: str,  # ie e1, e2, etc
     n: int,  # number of trials to take
     congestion_control_types: list[CC_TYPE],
-    bw: float,
-    delay: str,
-    delay1: str | None,
-    buffers: list[float],
-    loss: list[float],
+    bw: float = dumbbell.DEFAULT_BW,
+    delays: list[str] = [dumbbell.DEFAULT_DELAY],
+    delay1: str | None = dumbbell.DEFAULT_DELAY1,
+    buffers: list[float] = [dumbbell.DEFAULT_BUF],
+    loss: list[float] = [dumbbell.DEFAULT_LOSS],
 ):
     if experiment_name == "e4" and congestion_control_types != ["bbr", "cubic"]:
         raise ValueError("e4 requires --cc bbr cubic (BBR on snd0, CUBIC on snd1)")
+    if experiment_name == "e6" and congestion_control_types != ["cubic", "reno"]:
+        raise ValueError("e6 requires --cc cubic reno (CUBIC on snd0, Reno on snd1)")
+    # every experiment except e6 uses a single delay
+    delay = delays[0]
 
     print("running experiments for", congestion_control_types)
     data_dir = Path("data") / experiment_name
@@ -200,6 +204,19 @@ def main(
                 )
                 e5(data_dir, net, congestion_control_types, loss_val, trial_num)
                 dumbbell.stop_net(net)
+        elif experiment_name == "e6":
+            # CUBIC vs Reno with equal RTTs; sweep the path delay (and so the BDP)
+            for d in delays:
+                net = dumbbell.start_net(bw, d, None, 1.0, dumbbell.DEFAULT_LOSS)
+                ms = dumbbell.to_ms(d)
+                record_two_flows(
+                    net,
+                    str(data_dir / f"e6_d{ms:g}_cubic_t{trial_num}_snd0"),
+                    "cubic",
+                    str(data_dir / f"e6_d{ms:g}_reno_t{trial_num}_snd1"),
+                    "reno",
+                )
+                dumbbell.stop_net(net)
 
 
 if __name__ == "__main__":
@@ -216,8 +233,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--delay",
         type=str,
-        default=dumbbell.DEFAULT_DELAY,
-        help="one-way sender delay, e.g. 10ms",
+        nargs="+",
+        default=[dumbbell.DEFAULT_DELAY],
+        help="one-way sender delay(s), e.g. 10ms; e6 sweeps several",
     )
     parser.add_argument(
         "--delay1",
